@@ -1,0 +1,26 @@
+
+# Visual Studio
+.vs/
+**/Debug/
+**/Release/
+**/x64/
+**/x86/
+**/ipch/
+
+# Compiled files
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.pch
+*.idb
+
+# Logs
+*.log
+
+# User credentials
+users.txt
+
+# Local configuration
+# Если в конфигурациях есть личные данные,
+# лучше хранить только примеры конфигов

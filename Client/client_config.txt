@@ -1,0 +1,4 @@
+username=alex
+server_ip=127.0.0.1
+server_port=54000
+visible_messages=5
