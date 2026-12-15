@@ -9,6 +9,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <stdexcept>
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -20,14 +21,38 @@ int serverPort = 54000;
 int visibleMessages = 20;
 std::deque<std::string> messageHistory;
 std::mutex historyMutex;
+std::mutex coutMutex;
+
+bool parseInt(const std::string& text, int& value)
+{
+    if (text.empty())
+        return false;
+
+    try
+    {
+        size_t processed = 0;
+        int parsed = std::stoi(text, &processed);
+
+        if (processed != text.size())
+            return false;
+
+        value = parsed;
+        return true;
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
 
 bool loadClientConfig()
 {
-    std::ifstream file("client_config.txt");
+    const std::string configFile = "client_config.txt";
+    std::ifstream file(configFile);
 
     if (!file.is_open())
     {
-        std::cout << "Cannot open client_config.txt\n";
+        std::cout << "Cannot open " << configFile << '\n';
         return false;
     }
 
@@ -48,16 +73,31 @@ bool loadClientConfig()
         else if (key == "server_ip")
             serverIp = value;
         else if (key == "server_port")
-            serverPort = std::stoi(value);
+        {
+            if (!parseInt(value, serverPort) ||
+                serverPort < 1 || serverPort > 65535)
+            {
+                std::cout << "Invalid parameter '" << key
+                    << "' in " << configFile << '\n';
+                return false;
+            }
+        }
         else if (key == "visible_messages")
-            visibleMessages = std::stoi(value);
+        {
+            if (!parseInt(value, visibleMessages) ||
+                visibleMessages < 1)
+            {
+                std::cout << "Invalid parameter '" << key
+                    << "' in " << configFile << '\n';
+                return false;
+            }
+        }
     }
 
-    if (username.empty() ||
-        serverPort < 1 || serverPort > 65535 ||
-        visibleMessages < 1)
+    if (username.empty())
     {
-        std::cout << "Invalid client configuration\n";
+        std::cout << "Invalid parameter 'username' in "
+            << configFile << '\n';
         return false;
     }
 
@@ -109,6 +149,34 @@ bool receiveLine(SOCKET socket, std::string& line)
     }
 }
 
+void addMessageToHistory(const std::string& message)
+{
+    std::lock_guard<std::mutex> lock(historyMutex);
+
+    messageHistory.push_back(message);
+
+    while (static_cast<int>(messageHistory.size()) > visibleMessages)
+        messageHistory.pop_front();
+}
+
+void printMessageHistory()
+{
+    std::lock_guard<std::mutex> historyLock(historyMutex);
+    std::lock_guard<std::mutex> coutLock(coutMutex);
+
+    if (messageHistory.empty())
+    {
+        std::cout << "Message history is empty\n";
+        return;
+    }
+
+    std::cout << "Last " << messageHistory.size()
+        << " messages:\n";
+
+    for (const std::string& item : messageHistory)
+        std::cout << item << '\n';
+}
+
 void receiveMessages(SOCKET socket)
 {
     std::string message;
@@ -118,8 +186,20 @@ void receiveMessages(SOCKET socket)
         if (!receiveLine(socket, message))
             break;
 
-        std::cout << "\n" << message << "\n";
-        std::cout << "Enter message: ";
+        if (message.empty())
+            continue;
+
+        if (message.rfind("ERROR: ", 0) != 0 &&
+            message.rfind("Online users (", 0) != 0)
+        {
+            addMessageToHistory(message);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(coutMutex);
+            std::cout << "\n" << message << "\n";
+            std::cout << "Enter message: " << std::flush;
+        }
     }
 
     running = false;
@@ -221,7 +301,7 @@ int main()
     }
 
     std::cout << "Authorization successful!\n";
-    std::cout << "Type exit to leave the chat.\n";
+    std::cout << "Commands: /history, /who, exit\n";
 
     std::thread receiver(receiveMessages, clientSocket);
 
@@ -229,13 +309,22 @@ int main()
     {
         std::string message;
 
-        std::cout << "Enter message: ";
+        {
+            std::lock_guard<std::mutex> lock(coutMutex);
+            std::cout << "Enter message: " << std::flush;
+        }
 
         if (!std::getline(std::cin, message))
             break;
 
         if (message == "exit")
             break;
+
+        if (message == "/history")
+        {
+            printMessageHistory();
+            continue;
+        }
 
         if (!sendAll(clientSocket, message + "\n"))
         {
