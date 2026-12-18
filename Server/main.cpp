@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <fstream>
 #include <unordered_map>
+#include <stdexcept>
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -63,13 +64,37 @@ void logEvent(const std::string& event)
 }
 
 
+bool parseInt(const std::string& text, int& value)
+{
+    if (text.empty())
+        return false;
+
+    try
+    {
+        size_t processed = 0;
+        int parsed = std::stoi(text, &processed);
+
+        if (processed != text.size())
+            return false;
+
+        value = parsed;
+        return true;
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
+
 bool loadServerConfig()
 {
-    std::ifstream file("server_config.txt");
+    const std::string configFile = "server_config.txt";
+    std::ifstream file(configFile);
 
     if (!file.is_open())
     {
-        std::cout << "Cannot open server_config.txt\n";
+        std::cout << "Cannot open " << configFile << '\n';
         return false;
     }
 
@@ -86,17 +111,19 @@ bool loadServerConfig()
         std::string value = line.substr(separator + 1);
 
         if (key == "port")
-            serverPort = std::stoi(value);
+        {
+            if (!parseInt(value, serverPort) ||
+                serverPort < 1 || serverPort > 65535)
+            {
+                std::cout << "Invalid parameter '" << key
+                    << "' in " << configFile << '\n';
+                return false;
+            }
+        }
         else if (key == "users_file")
             usersFile = value;
         else if (key == "log_file")
             logFile = value;
-    }
-
-    if (serverPort < 1 || serverPort > 65535)
-    {
-        std::cout << "Invalid server port\n";
-        return false;
     }
 
     return true;
@@ -239,7 +266,7 @@ bool isValidMessage(const std::string& message)
 // Загрузка пользователей из файла
 bool loadUsers(const std::string& filename)
 {
-    std::ifstream file(filename);
+    std::ifstream file(filename, std::ios::binary); // лучше открывать как binary
 
     if (!file.is_open())
     {
@@ -248,9 +275,27 @@ bool loadUsers(const std::string& filename)
     }
 
     std::string line;
+    bool isFirstLine = true;
 
     while (std::getline(file, line))
     {
+        // Удаляем UTF-8 BOM в начале первой строки, если он есть
+        if (isFirstLine)
+        {
+            isFirstLine = false;
+            if (line.size() >= 3 &&
+                static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB &&
+                static_cast<unsigned char>(line[2]) == 0xBF)
+            {
+                line.erase(0, 3);
+            }
+        }
+
+        // Удаляем '\r' в конце строки (для файлов с CRLF)
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+
         size_t separator = line.find(':');
 
         if (separator == std::string::npos)
@@ -285,6 +330,25 @@ bool isUsernameActive(const std::string& username)
     }
 
     return false;
+}
+
+// Формирование списка подключённых пользователей
+std::string getActiveUsersList()
+{
+    std::lock_guard<std::mutex> lock(clientsMutex);
+
+    std::string result = "Online users (" +
+        std::to_string(clients.size()) + "): ";
+
+    for (size_t i = 0; i < clients.size(); i++)
+    {
+        if (i > 0)
+            result += ", ";
+
+        result += clients[i].username;
+    }
+
+    return result;
 }
 
 // Рассылка сообщений
@@ -389,6 +453,14 @@ void handleClient(SOCKET clientSocket)
     // Получаем сообщения от клиента
     while (receiveLine(clientSocket, message))
     {
+        if (message == "/who")
+        {
+            std::string userList = getActiveUsersList();
+            sendAll(clientSocket, userList + "\n");
+            logEvent("User list requested by " + username);
+            continue;
+        }
+
         // Проверяем сообщение
         if (!isValidMessage(message))
         {
@@ -413,7 +485,7 @@ void handleClient(SOCKET clientSocket)
         }
 
         // Рассылаем сообщение остальным пользователям
-        broadcastMessage(fullMessage + "\n", clientSocket);
+        broadcastMessage(fullMessage, clientSocket);
     }
 
     // Удаляем клиента из списка
@@ -505,7 +577,7 @@ int main()
         return 1;
     }
 
-    std::cout << "Server is running on port 54000\n";
+    std::cout << "Server is running on port " << serverPort << '\n';
 
     logEvent("Server started on port " + std::to_string(serverPort));
 
